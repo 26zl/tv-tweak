@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks every pin in devices/*/apps.conf against what its project publishes: the digest of a GitHub
-# release asset, Kodi's .sha256 file, F-Droid's repo. Fails on a mismatch or a dead URL; a newer
+# release asset, Kodi's and Tailscale's .sha256 files, F-Droid's repo. Fails on a mismatch or a dead URL; a newer
 # release is a warning. Needs network access, curl, and gh (CI passes it GITHUB_TOKEN).
 set -eu
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
@@ -38,6 +38,14 @@ for conf in devices/*/apps.conf; do
             https://mirrors.kodi.tv/*)
                 up=$(curl -fsSL --proto '=https' --max-time 60 "$url.sha256" | cut -d' ' -f1) || up=
                 [ "$up" = "$sum" ] || bad "$conf $pkg: Kodi publishes '${up:-nothing}' for $url" ;;
+            https://pkgs.tailscale.com/*)
+                up=$(curl -fsSL --proto '=https' --max-time 60 "$url.sha256" | cut -d' ' -f1) || up=
+                [ "$up" = "$sum" ] || bad "$conf $pkg: Tailscale publishes '${up:-nothing}' for $url"
+                # The track's index names its current APK.
+                cur=$(curl -fsSL --proto '=https' --max-time 60 "${url%/*}/" | grep -o 'tailscale-android-universal-[0-9.]*[0-9]\.apk' | head -1) || cur=
+                if [ -n "$cur" ] && [ "$cur" != "${url##*/}" ]; then
+                    warn "$conf $pkg: pinned ${url##*/}, the track's current APK is $cur"
+                fi ;;
             https://f-droid.org/repo/*)
                 if ! curl -fsSI --proto '=https' --max-time 60 "$url" >/dev/null; then
                     if curl -fsSI --proto '=https' --max-time 60 "https://f-droid.org/archive/${url#https://f-droid.org/repo/}" >/dev/null; then

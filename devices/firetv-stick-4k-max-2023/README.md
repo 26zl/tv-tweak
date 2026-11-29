@@ -105,6 +105,7 @@ All `armeabi-v7a` — **this device is 32-bit** and rejects `arm64-v8a`.
 | Obtainium 1.7.4 | `dev.imranr.obtainium` | Installs and updates apps from GitHub releases |
 | F-Droid | `org.fdroid.fdroid` | FOSS repository |
 | Mullvad 2026.12 | `net.mullvad.mullvadvpn` | VPN, with a proper leanback icon |
+| Tailscale 1.104.7 (optional) | `com.tailscale.ipn` | Reaches a media server on a tailnet; the Appstore marks it *Not available on this device*, so `apps com.tailscale.ipn` installs Tailscale's own universal APK, which carries `armeabi-v7a` |
 
 F-Droid declares `LAUNCHER` but not `LEANBACK_LAUNCHER`. Fire OS lists it under Your Apps &
 Channels anyway — unlike stock Android TV, which hides non-leanback apps entirely. Use
