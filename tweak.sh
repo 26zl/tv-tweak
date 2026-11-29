@@ -118,7 +118,7 @@ conf_lines() {
 
 # device.conf is data, not code: only key="value" lines with known keys and plain characters.
 read_device_conf() {
-    model=; device=; tiers=; launcher=; media_apps=; props=; android=
+    model=; device=; tiers=; launcher=; media_apps=; props=; android=; clock_needs_dns=
     while IFS= read -r line; do
         case $line in
             '') continue ;;
@@ -134,6 +134,7 @@ read_device_conf() {
             media_apps) media_apps=$val ;;
             props) props=$val ;;
             android) android=$val ;;
+            clock_needs_dns) clock_needs_dns=$val ;;
             *) die "$1: unknown key '$key'" ;;
         esac
     done <<EOF
@@ -147,6 +148,7 @@ EOF
     for x in $props; do
         if ! is_tok "${x%%=*}" || ! is_tok "${x#*=}"; then die "$1: props wants key=value pairs, got '$x'"; fi
     done
+    case $clock_needs_dns in ''|yes|no) ;; *) die "$1: clock_needs_dns is yes or no, not '$clock_needs_dns'" ;; esac
 }
 
 # Prints each malformed line of a profile file; a profile with one stops the run.
@@ -887,6 +889,25 @@ cmd_verify() {
         echo "  --   nothing recorded: tune, dns and sleep have not run on this TV, or restore cleared it"
     fi
 
+    # A clock far out cannot validate a DNS-over-TLS resolver, and a TV that sets its clock over DNS
+    # cannot fix it while Private DNS waits for that resolver: a lock that every setting above survives.
+    echo "--- clock and Private DNS ---"
+    skew=$(clock_skew) || die "could not read the clock from $DEVICE"
+    conn=$(dev dumpsys connectivity) || die "could not read the connectivity state from $DEVICE"
+    if ! clock_ok "$skew"; then
+        mode=$(dev settings get global private_dns_mode) || die "could not read private_dns_mode from $DEVICE"
+        if [ "$mode" = hostname ]; then
+            echo "  FAIL the clock is $(skew_words "$skew"), so Private DNS cannot validate — re-run: $0 dns unlock"
+        else
+            echo "  FAIL the clock is $(skew_words "$skew"): the TV has not set it; check its network"
+        fi
+        rc=1
+    elif printf '%s\n' "$conn" | grep -q 'Private DNS is broken'; then
+        echo "  FAIL Private DNS is set and not working: the TV cannot reach its resolver over DNS-over-TLS, or an unlock is minutes old ($0 dns show)"; rc=1
+    else
+        echo "  ok   the clock is right, and Private DNS is not failing"
+    fi
+
     echo "--- sideloaded apps present ---"
     installed=$(pkg_list '') || exit 1
     while IFS='|' read -r pkg _ _ flag; do
@@ -966,17 +987,47 @@ cmd_sleep() {
     put_setting secure sleep_timeout "$ms"
 }
 
+# The TV's clock against this computer's, in seconds, positive when the TV is behind. A clock more
+# than SKEW_OK out cannot validate a DNS-over-TLS resolver's certificate.
+SKEW_OK=300
+clock_skew() {
+    _tv_now=$(dev date +%s) || return 1
+    case $_tv_now in ''|*[!0-9]*) return 1 ;; esac
+    echo $(($(date +%s) - _tv_now))
+}
+clock_ok() { [ "${1#-}" -le "$SKEW_OK" ]; }
+# 9180000 -> "106 days behind"
+skew_words() {
+    _s=$1; _way=behind
+    if [ "$_s" -lt 0 ]; then _s=$((0 - _s)); _way=ahead; fi
+    if [ "$_s" -ge 172800 ]; then echo "$((_s / 86400)) days $_way"
+    elif [ "$_s" -ge 7200 ]; then echo "$((_s / 3600)) hours $_way"
+    else echo "$((_s / 60)) minutes $_way"
+    fi
+}
+
 # Fire OS hides the Private DNS menu but the Android resolver still honours the setting, which
 # makes DNS-over-TLS the only on-device way to block an OTA client that cannot be disabled.
+# A hostname is also what can lock a TV out of DNS. Fire OS sets its clock with a lookup through the
+# same resolver, and after a power cut the clock starts at the firmware's build date: measured on a
+# Fire TV Stick 4K Max on Fire OS 8.1.8.2, which keeps no time without power, and a stick on a TV's or
+# a projector's USB port loses power whenever that goes to standby. Once the resolver's certificate is
+# newer than the build, which blocking updates keeps old, the TV can neither validate the resolver nor
+# set the clock that would let it.
 cmd_dns() {
     case "${1:-show}" in
         show)
             mode=$(dev settings get global private_dns_mode) || die "could not read private_dns_mode from $DEVICE"
             host=$(dev settings get global private_dns_specifier) || die "could not read private_dns_specifier from $DEVICE"
             case $mode in null) mode="not set (Android's default, opportunistic)" ;; esac
-            printf '  %-9s %s\n' mode "$mode" host "$host"
+            if skew=$(clock_skew); then
+                if clock_ok "$skew"; then clock=right; else clock="$(skew_words "$skew") of this computer's"; fi
+            else
+                clock="could not be read"
+            fi
+            printf '  %-9s %s\n' mode "$mode" host "$host" clock "$clock"
             conn=$(dev dumpsys connectivity) || die "could not read the connectivity state from $DEVICE"
-            printf '%s\n' "$conn" | grep -oE 'UsePrivateDns: [a-z]+|ValidatedPrivateDnsAddresses: \[[^]]*\]' | sort -u | sed 's/^/  /' || true
+            printf '%s\n' "$conn" | grep -oE 'UsePrivateDns: [a-z]+|ValidatedPrivateDnsAddresses: \[[^]]*\]|Private DNS is broken' | sort -u | sed 's/^/  /' || true
             ;;
         off)
             put_setting global private_dns_mode off
@@ -985,12 +1036,60 @@ cmd_dns() {
         auto)
             put_setting global private_dns_mode opportunistic
             ;;
+        unlock)
+            dns_unlock
+            ;;
         *)
             is_host "$1" || die "Private DNS needs a hostname such as dns.example.com, not '$1'"
+            if [ "$clock_needs_dns" = yes ]; then
+                built=$(dev getprop ro.build.date) || die "could not read the firmware's build date from $DEVICE"
+                [ -n "$FORCE" ] || die "Private DNS on a hostname can lock this TV out of DNS: it sets its clock over DNS, and after losing power its clock starts at the firmware's build date (${built:-not readable}). Once $1's certificate is newer than that, the TV can neither look anything up nor fix the clock. Filter at the router and use '$0 dns off'; or add --force, and run '$0 dns unlock' when it says No internet after losing power"
+                echo "WARN this TV sets its clock over DNS: when it says No internet after losing power, run '$0 dns unlock' (--force)" >&2
+            fi
             put_setting global private_dns_specifier "$1"
             put_setting global private_dns_mode hostname
             ;;
     esac
+}
+
+# The way out of that lock: on opportunistic the TV looks names up through the network's resolver,
+# sets its clock within seconds, and the hostname validates once it is back. The run ends with the
+# setting it found, so nothing is recorded; a clock that will not come right leaves the TV on
+# opportunistic, where it works, instead of locked again.
+dns_unlock() {
+    mode=$(dev settings get global private_dns_mode) || die "could not read private_dns_mode from $DEVICE"
+    host=$(dev settings get global private_dns_specifier) || die "could not read private_dns_specifier from $DEVICE"
+    skew=$(clock_skew) || die "could not read the clock from $DEVICE"
+    if [ "$mode" != hostname ]; then
+        echo "  Private DNS is '$mode', not a hostname: nothing to unlock"; return 0
+    fi
+    if clock_ok "$skew"; then
+        conn=$(dev dumpsys connectivity) || die "could not read the connectivity state from $DEVICE"
+        if printf '%s\n' "$conn" | grep -q 'Private DNS is broken'; then
+            echo "  the clock is right, and Private DNS on $host is still marked broken. Android tries it again"
+            echo "  with a back-off, for some minutes after an unlock; if it stays broken, the TV cannot reach it"
+            echo "  over DNS-over-TLS (port 853), and docs/homelab.md has the router's side"
+        else
+            echo "  the clock is right: nothing to unlock"
+        fi
+        return 0
+    fi
+    echo "  the clock is $(skew_words "$skew"): Private DNS on $host cannot validate"
+    if [ -n "$DRY_RUN" ]; then
+        echo "  would switch Private DNS to opportunistic until the clock is right, then back to $host"; return 0
+    fi
+    out=$(sh_ settings put global private_dns_mode opportunistic 2>&1) && rc=0 || rc=$?
+    [ "$rc" -eq 0 ] || die "could not switch Private DNS to opportunistic: $(reason "$out" "$rc")"
+    waited=0
+    while ! clock_ok "$skew"; do
+        [ "$waited" -lt "$ADB_TIMEOUT" ] || die "the clock did not come right within ${ADB_TIMEOUT}s on the network's resolver. Private DNS is left on opportunistic, which works: run '$0 dns unlock' again later, or '$0 dns $host --force' to go back"
+        sleep 2; waited=$((waited + 2))
+        if s=$(clock_skew); then skew=$s; fi
+    done
+    out=$(sh_ settings put global private_dns_mode hostname 2>&1) && rc=0 || rc=$?
+    [ "$rc" -eq 0 ] || die "the clock is right, but Private DNS could not go back to $host ($(reason "$out" "$rc")): it is on opportunistic; run '$0 dns $host --force'"
+    echo "  the clock came right after ${waited}s; Private DNS is back on $host"
+    echo "  Android tries the resolver again with a back-off, so No internet can take a few minutes to clear: '$0 dns show'"
 }
 
 # Google TV has no menu for changing the launcher; the package manager does it without root.
@@ -1063,11 +1162,12 @@ usage: $(basename "$0") [options] <command> [arguments]
   tune                  apply the profile's settings.conf, trim caches ('perf' is an old name)
   apps [package...]     sideload the profile's apps.conf (checksum-pinned); optional ones by name
   apps status           each app in apps.conf: the version installed, and its pin
-  verify                DRM props, protected packages, drift, launcher
+  verify                DRM props, protected packages, drift, the clock, launcher
   status                list currently disabled packages
   launch <package>      start an app that has no home-screen icon (e.g. F-Droid)
   home [package|show]   show or set the launcher
   dns [host|off|auto|show]    Private DNS: a DNS-over-TLS hostname, off, or Android's default
+  dns unlock            a TV whose clock went back after losing power, locked out by its Private DNS hostname
   sleep [minutes|never|show]  display-off and device-sleep timers, both at once
   adb-off               turn off ADB debugging when you are done (this tool cannot reach the TV after)
 
@@ -1075,7 +1175,8 @@ options, anywhere on the line:
   --device <profile>    use devices/<profile> instead of matching the TV's model
   --deep                verify: also launch each installed media app (takes over the TV)
   --new-device          start a separate record for a second TV of the same model
-  --force               change a TV that is not the device its profile was built for
+  --force               change a TV that is not the device its profile was built for; dns: set a hostname
+                        on a TV that sets its clock over DNS, which can lock it out (see dns unlock)
   --upgrade             apps: install the pins over the versions installed (Play Store apps are left to the store)
   --dry-run             show what a command would change; nothing on the TV or in its state changes
   -h, --help            this text; never touches the TV
@@ -1151,9 +1252,9 @@ case $cmd in
             usage_error "home takes a package name, or show"
         fi ;;
     dns)
-        [ $# -le 1 ] || usage_error "dns takes one hostname, off, auto or show"
+        [ $# -le 1 ] || usage_error "dns takes one hostname, off, auto, unlock or show"
         case ${1:-show} in
-            show|off|auto) ;;
+            show|off|auto|unlock) ;;
             *) is_host "$1" || usage_error "Private DNS needs a hostname such as dns.example.com, not '$1'" ;;
         esac ;;
     sleep)
