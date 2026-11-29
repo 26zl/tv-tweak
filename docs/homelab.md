@@ -62,6 +62,16 @@ and the update domains go into the router's denylist; on OpenWrt, one `list addr
 domain and everything under it. The DoT rule above is then for the TVs that keep their own resolver.
 `verify` checks every TV's clock, so a lock shows up in its report before anyone sees "No internet".
 
+## A media server the TV cannot reach directly
+
+A TV on a network of its own, or on a LAN that a firewall keeps out of the lab, reaches a media server there through
+a tailnet instead of a hole in the firewall. Give the TVs a tag whose one grant is the server's port (in grants,
+`{"src": ["tag:tv"], "dst": ["<server>"], "ip": ["tcp:8096"]}`), and add a policy test that denies the rest, since a TV
+logged in as you reaches everything you do until it is tagged. Tag a new TV before you approve it, and it never does.
+Google TV has Tailscale in the Play Store; on Fire TV the Appstore marks it *Not available on this device*, and
+`./tweak.sh apps com.tailscale.ipn` installs Tailscale's own APK, checksum-pinned. The server's address is a subnet
+route, so *Use Tailscale subnets* stays on in the app.
+
 ## ADB on the network
 
 Port 5555 is plain, unencrypted ADB, advertised over mDNS, and the authorisation prompt is the
