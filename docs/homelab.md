@@ -53,6 +53,15 @@ The resolver is where the filtering happens. The Fire TV profile's README lists 
 metrics domains to deny; `dns` points the TV at a resolver you control, which also means a Pi-hole
 on plain port 53 is bypassed unless it is the one serving DoT.
 
+**On a Fire TV, put the filter on the router instead.** A Private DNS hostname locks the stick out
+after it loses power: it boots at its firmware's build date, cannot validate a certificate newer
+than that, and sets its clock with a lookup through the very resolver it cannot reach (the device
+README has the measurement). With `./tweak.sh dns off` the stick asks the router like any client,
+and the update domains go into the router's denylist; on OpenWrt, one `list address
+'/<domain>/'` per domain in the `dnsmasq` section of `/etc/config/dhcp` answers NXDOMAIN for the
+domain and everything under it. The DoT rule above is then for the TVs that keep their own resolver.
+`verify` checks every TV's clock, so a lock shows up in its report before anyone sees "No internet".
+
 ## ADB on the network
 
 Port 5555 is plain, unencrypted ADB, advertised over mDNS, and the authorisation prompt is the

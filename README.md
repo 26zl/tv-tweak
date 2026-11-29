@@ -57,11 +57,12 @@ export DEVICE=192.168.1.50:5555        # only if several devices are attached
   tune                  apply the profile's settings.conf, trim caches
   apps [package...]     sideload the profile's apps.conf (checksum-pinned); optional ones by name
   apps status           each app in apps.conf: the version installed, and its pin
-  verify                DRM props, protected packages, drift, launcher
+  verify                DRM props, protected packages, drift, the clock, launcher
   status                list currently disabled packages
   launch <package>      start an app with no home-screen icon
   home [package|show]   show or set the launcher
   dns [host|off|auto|show]    Private DNS: a DNS-over-TLS hostname, off, or Android's default
+  dns unlock            a TV whose clock went back after losing power, locked out by its Private DNS hostname
   sleep [minutes|never|show]  display-off and device-sleep timers
   adb-off               turn off ADB debugging when you are done
 
@@ -69,7 +70,8 @@ options, anywhere on the line:
   --device <profile>    use devices/<profile> instead of matching the TV's model
   --deep                verify: also launch each installed media app (takes over the TV)
   --new-device          start a separate record for a second TV of the same model
-  --force               change a TV that is not the device its profile was built for
+  --force               change a TV that is not the device its profile was built for; dns: set a hostname
+                        on a TV that sets its clock over DNS, which can lock it out (see dns unlock)
   --upgrade             apps: install the pins over the versions installed (Play Store apps are left to the store)
   --dry-run             show what a command would change; nothing on the TV or in its state changes
   -h, --help            usage; never touches the TV
@@ -210,6 +212,11 @@ set up on your DNS resolver.
   with `./tweak.sh --device <profile> verify` before reaching for `--force`.
 - **"No internet" after `dns`**: the resolver was not reachable over DNS-over-TLS (port 853).
   `./tweak.sh dns auto` returns to Android's default; see the device README.
+- **"No internet" after the TV lost power, with Private DNS on a hostname**: its clock is back at
+  the firmware's build date and the resolver's certificate is newer, so it validates nothing, and a
+  TV that sets its clock over DNS cannot fix that by itself. `verify` says so; `./tweak.sh dns
+  unlock` gets it out. The Fire TV profile asks for `--force` before setting a hostname for this
+  reason, and a stick on a TV's or projector's USB port loses power whenever that goes to standby.
 - **`verify` reports drift after a reboot or an update**: re-run the command it names, for example
   `./tweak.sh debloat alexa`.
 - **A command stops with "no answer within 60s"**: the TV went to sleep or dropped off the

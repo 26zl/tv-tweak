@@ -38,20 +38,30 @@ Twelve packages refuse to be disabled — `pm disable-user` raises
 includes the OTA updater and several metrics packages; they sit in the `blocked` tier for
 reference.
 
-**So the OTA client keeps running.** DNS is the only remaining enforcement point, and it works on
-the device: Fire OS hides the Private DNS menu, but the Android 11 resolver still honours the
-setting. Weigh it first: blocking updates also blocks security fixes for a device that stays online,
-and an update can add packages or bring back ones this profile disabled. The `ota` tier is opt-in for
-that reason; if you block updates, unblock them now and then, update, and run `debloat` and `verify`
-again.
+**So the OTA client keeps running.** DNS is the only remaining enforcement point. Weigh it first:
+blocking updates also blocks security fixes for a device that stays online, and an update can add
+packages or bring back ones this profile disabled. The `ota` tier is opt-in for that reason; if you
+block updates, unblock them now and then, update, and run `debloat` and `verify` again.
+
+**Filter at the router, not on the stick.** Fire OS hides the Private DNS menu, but the Android 11
+resolver still honours the setting, and a hostname there locks the stick out after it loses power
+(measured on Fire OS 8.1.8.2). The stick keeps no time without power: it boots with its clock at
+the firmware's build date, a stick on a TV's or projector's USB port does so every time that goes to
+standby, and Fire OS sets the clock with a lookup through the same resolver. Once the resolver's
+certificate is newer than the build, and with updates blocked the build stays old, Private DNS
+validates nothing, the clock is never set, and the stick says "No internet" for good. So `dns <host>`
+asks for `--force` on this profile, and the way out of the lock is `dns unlock`, which lets the clock
+come right on the network's resolver (seconds) and puts the hostname back:
 
 ```sh
-./tweak.sh dns your-profile.dns.nextdns.io
+./tweak.sh dns off                                         # and the denylist below on the router
+./tweak.sh dns your-profile.dns.nextdns.io --force         # on the stick, accepting the lock
+./tweak.sh dns unlock                                      # after a power cut, when it says No internet
 ```
 
 You need a resolver with a **custom denylist** — general ad blockers do not cover Amazon's update
-CDN. Note this bypasses a local Pi-hole; filter at the router instead if you prefer. Domains to
-deny:
+CDN (a filter that blocked the metrics and ad domains still answered both update domains). A
+Pi-hole or the router's own resolver on plain port 53 does it with `dns off`. Domains to deny:
 
 ```text
 amzdigitaldownloads.edgesuite.net

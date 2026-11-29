@@ -116,6 +116,9 @@ case $1 in
     get) if [ -f "$f" ]; then cat "$f"; else echo null; fi ;;
     put) if grep -qxF -- "$3" "$S/fail_put" 2>/dev/null; then echo 'simulated failure' >&2; exit 1; fi
          mkdir -p "$S/settings/$2"; printf '%s\n' "$4" > "$f"
+         # Off its hostname, Private DNS falls back to the network's resolver, and the TV finds its time
+         # server and sets its clock; clock_stuck is a TV whose network does not let it.
+         if [ "$3" = private_dns_mode ] && [ "$4" != hostname ] && [ ! -e "$S/clock_stuck" ]; then rm -f "$S/clock_behind"; fi
          if grep -qxF -- "$3" "$S/put_then_drop" 2>/dev/null; then echo 'error: closed' >&2; exit 1; fi ;;
     delete) rm -f "$f"; echo 'Deleted 1 rows' ;;
     *) exit 1 ;;
@@ -149,8 +152,20 @@ case $1 in
         else
             echo '<preferred-activities />'
         fi ;;
-    connectivity) echo 'UsePrivateDns: false' ;;
+    # A hostname that cannot validate, because the clock is out, is what Android calls broken.
+    connectivity)
+        if [ "$(cat "$S/settings/global/private_dns_mode" 2>/dev/null)" = hostname ]; then
+            echo 'UsePrivateDns: true'
+            if [ -s "$S/clock_behind" ]; then echo 'Capabilities: INTERNET&NOT_METERED Private DNS is broken'; fi
+        else
+            echo 'UsePrivateDns: false'
+        fi ;;
 esac
+EOF
+# The TV's clock: this computer's, less the seconds in clock_behind, as after a power cut.
+cat > "$T/dev/date" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = +%s ]; then echo $(($(/bin/date +%s) - $(cat "$FAKE_TV/clock_behind" 2>/dev/null || echo 0))); else exec /bin/date "$@"; fi
 EOF
 cat > "$T/dev/monkey" <<'EOF'
 #!/bin/sh
@@ -277,8 +292,13 @@ t "dns refuses shell syntax" 2 "$(rc args dns 'dns.example;reboot')"
 t "... and the TV never ran it" none "$(cat "$T/tv-args/reboots" 2>/dev/null || echo none)"
 t "dns refuses an IP address" 2 "$(rc args dns 1.1.1.1)"
 t "dns refuses a name without a dot" 2 "$(rc args dns example)"
-t "dns sets a hostname" "0 dns.example.com hostname" \
-  "$(rc args dns dns.example.com) $(setting args global private_dns_specifier) $(setting args global private_dns_mode)"
+# A Fire TV keeps no time without power, and a hostname can then lock it out of DNS: it takes --force.
+t "dns refuses a hostname on a TV that sets its clock over DNS" "1 null" \
+  "$(rc args dns dns.example.com) $(setting args global private_dns_mode)"
+t "... says why and what to do instead" "yes" \
+  "$(run args dns dns.example.com 2>&1 | grep -q 'lock this TV out of DNS.*dns off.*dns unlock' && echo yes || echo no)"
+t "... and sets it with --force, warning of the lock" "0 dns.example.com hostname yes" \
+  "$(rc args dns dns.example.com --force) $(setting args global private_dns_specifier) $(setting args global private_dns_mode) $(run args dns dns.example.com --force 2>&1 >/dev/null | grep -q 'WARN.*dns unlock' && echo yes || echo no)"
 t "dns auto restores Android's default mode" "0 opportunistic" \
   "$(rc args dns auto) $(setting args global private_dns_mode)"
 t "launch refuses shell syntax" 2 "$(rc args launch 'x;reboot')"
@@ -306,7 +326,7 @@ t "... and the rest stays recorded" "yes yes" \
 rm "$T/tv-drop/offline_after"
 t "... so restore can finish later" "0 $(disabled rt)" "$(rc drop restore) $(disabled drop)"
 
-tv so; run so tune >/dev/null 2>&1; run so dns dns.example.com >/dev/null 2>&1; run so sleep never >/dev/null 2>&1
+tv so; run so tune >/dev/null 2>&1; run so dns dns.example.com --force >/dev/null 2>&1; run so sleep never >/dev/null 2>&1
 t "restore rolls settings back when no package was recorded" 0 "$(rc so restore)"
 t "... location, DNS and timers" "3 null null" \
   "$(setting so secure location_mode) $(setting so global private_dns_mode) $(setting so system screen_off_timeout)"
@@ -433,6 +453,8 @@ t "sharp: debloat and tune" "0 0" "$(rc sharp debloat) $(rc sharp tune)"
 t "sharp: Prime Video goes with promo, Netflix stays" "disabled enabled" \
   "$(grep -qx com.amazon.amazonvideo.livingroom "$T/tv-sharp/disabled" && echo disabled) $(grep -qx com.netflix.ninja "$T/tv-sharp/disabled" && echo disabled || echo enabled)"
 t "sharp: verify passes afterwards" 0 "$(rc sharp verify)"
+t "sharp: dns takes a hostname without --force, its profile not saying the clock needs DNS" "0 hostname" \
+  "$(rc sharp dns dns.example.com) $(setting sharp global private_dns_mode)"
 t "sharp: restore brings it all back" "0 $before" "$(rc sharp restore) $(disabled sharp)"
 
 # show reads plainly.
@@ -441,6 +463,30 @@ t "sleep show says when a timer is not set" "yes" \
   "$(run show sleep show | grep -q '^  screen_off_timeout  *not set' && echo yes || echo no)"
 t "dns show says when the mode is Android's default" "yes" \
   "$(run show dns show | grep -q "^  mode  *not set (Android's default" && echo yes || echo no)"
+
+# After a power cut a Fire TV's clock starts at its firmware's build date. With Private DNS on a
+# hostname it can then validate neither the resolver's certificate nor look up the time that would fix
+# the clock (a stick on Fire OS 8.1.8.2, 2026-11-29). dns unlock gets it out; verify says when it is in.
+tv lock; run lock dns dns.example.com --force >/dev/null 2>&1; echo 9180000 > "$T/tv-lock/clock_behind"
+t "verify fails on a TV whose clock locks it out, and names dns unlock" "1 yes" \
+  "$(rc lock verify) $(run lock verify 2>/dev/null | grep -q 'FAIL the clock is 106 days behind, so Private DNS cannot validate — re-run: .*dns unlock$' && echo yes || echo no)"
+t "dns show reports the clock and the broken resolver" "yes yes" \
+  "$(run lock dns show | grep -q '^  clock  *106 days behind' && echo yes || echo no) $(run lock dns show | grep -q '^  Private DNS is broken$' && echo yes || echo no)"
+t "dns unlock --dry-run says what it would do, and changes nothing" "0 yes hostname 9180000" \
+  "$(rc lock dns unlock --dry-run) $(run lock dns unlock --dry-run | grep -q 'would switch Private DNS to opportunistic' && echo yes || echo no) $(setting lock global private_dns_mode) $(cat "$T/tv-lock/clock_behind")"
+t "dns unlock lets the clock come right, and ends on the hostname" "0 hostname right" \
+  "$(rc lock dns unlock) $(setting lock global private_dns_mode) $([ -s "$T/tv-lock/clock_behind" ] && echo out || echo right)"
+t "... verify passes again" 0 "$(rc lock verify)"
+t "... and the record still holds the hostname with its original, not the opportunistic in between" "hostname null" \
+  "$(awk '$2 == "private_dns_mode" {print $3, $4}' "$(state lock)/settings.txt")"
+t "dns unlock on a TV whose clock is right changes nothing" "0 yes" \
+  "$(rc lock dns unlock) $(run lock dns unlock | grep -q 'the clock is right: nothing to unlock' && echo yes || echo no)"
+tv stuck; run stuck dns dns.example.com --force >/dev/null 2>&1; echo 9180000 > "$T/tv-stuck/clock_behind"; touch "$T/tv-stuck/clock_stuck"
+t "a clock that will not come right leaves the TV on opportunistic, where it works, and says so" "1 opportunistic yes" \
+  "$(TWEAK_TIMEOUT=2 rc stuck dns unlock) $(setting stuck global private_dns_mode) $(TWEAK_TIMEOUT=2 run stuck dns unlock 2>&1 | grep -q 'not a hostname' && echo yes || echo no)"
+tv cold; echo 9180000 > "$T/tv-cold/clock_behind"
+t "verify fails on a clock that is out without Private DNS too, and points at the network" "1 yes" \
+  "$(rc cold verify) $(run cold verify 2>/dev/null | grep -q 'FAIL the clock is 106 days behind: the TV has not set it; check its network' && echo yes || echo no)"
 
 # OTA blocking is opt-in: it stops security fixes too.
 tv ota1; run ota1 debloat >/dev/null 2>&1; run ota1 tune >/dev/null 2>&1
@@ -508,7 +554,7 @@ snap() {
     cat "$T/tv-dry/settings"/*/* "$T/tv-dry/home" "$T/tv-dry/thirdparty" 2>/dev/null || true
 }
 before=$(snap); echo com.example.launcher/.Home >> "$T/tv-dry/home_candidates"; echo com.example.launcher >> "$T/tv-dry/installed"
-for c in "debloat" "debloat alexa" "tune" "dns dns.example.com" "dns auto" "sleep 30" "home com.example.launcher" "apps" "backup"; do
+for c in "debloat" "debloat alexa" "tune" "dns dns.example.com --force" "dns auto" "dns unlock" "sleep 30" "home com.example.launcher" "apps" "backup"; do
     # shellcheck disable=SC2086  # c is a command and its arguments
     t "$c --dry-run exits 0" 0 "$(rc dry $c --dry-run)"
 done
