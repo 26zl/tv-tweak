@@ -186,7 +186,7 @@ chmod +x "$T/bin/adb" "$T/dev"/*
 # tv <name> [profile]: a fresh simulated Fire TV Stick 4K Max built from the profile's own lists.
 tv() {
     # Not P, which the tests use for a scratch profile they edit: with P set here, an edit made after
-    # tv landed in the clone's own devices/.
+    # tv would land in the clone's own devices/.
     S=$T/tv-$1; src=$ROOT/devices/${2:-firetv-stick-4k-max-2023}
     rm -rf "$S"; mkdir -p "$S/settings/global" "$S/settings/secure" "$S/settings/system"
     {
@@ -218,7 +218,7 @@ PROPS
 }
 # run <tv> <args...>: tweak.sh against that TV, with its own state directory; `TWEAK_SH=<script> run`
 # uses another script for that call. macOS's /bin/sh keeps an assignment made in front of a function
-# call after it returns, and every later test ran the scratch copy, so run clears TWEAK_SH.
+# call after it returns, which would leave every later test on the scratch copy, so run clears TWEAK_SH.
 run() {
     s=$1; shift
     script=${TWEAK_SH:-$ROOT/tweak.sh}; unset TWEAK_SH
@@ -266,7 +266,7 @@ t "a TV adb cannot reach says why, Local Network privacy on macOS" "yes" \
 
 # A TV that does not know this computer's key, or has forgotten it after a week unused, asks on its
 # screen. The run waits on that connection for the answer: three quick retries, each with a disconnect,
-# used to end it before anybody could reach the remote.
+# would end it before anybody could reach the remote.
 tv au; echo 2 > "$T/tv-au/unauthorised"
 out=$(FAKE_TV=$T/tv-au FAKE_DEV=$T/dev ADB=$T/bin/adb TWEAK_STATE=$T/state-au sh "$ROOT/tweak.sh" verify 2>&1 >/dev/null) && r=0 || r=$?
 t "a TV that wants authorising is found, and waited on until the prompt is accepted" "0 yes kept" \
