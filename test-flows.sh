@@ -698,8 +698,11 @@ t "... before anything is disabled" "$before" "$(disabled semi)"
 mkdir -p "$T/hookbin"
 cat > "$T/hookbin/curl" <<'EOF'
 #!/bin/sh
-# Fake webhook: keeps the body it is handed on stdin.
-cat > "$FAKE_HOOK"
+# Fake webhook: keeps its arguments and the config it reads on stdin (-K -), and in $FAKE_HOOK the
+# body from that config, unescaped as curl does.
+printf '%s\n' "$*" > "$FAKE_HOOK.args"
+cat > "$FAKE_HOOK.config"
+sed -n 's/^data-binary = "\(.*\)"$/\1/p' "$FAKE_HOOK.config" | sed 's/\\\\/\\/g; s/\\"/"/g' > "$FAKE_HOOK"
 EOF
 chmod +x "$T/hookbin/curl"
 # tvv <tv> <args...>: tv-verify.sh with that TV's fake adb and state; the webhook lands in $T/hook-<tv>.
@@ -712,6 +715,9 @@ t "tv-verify passes a TV without drift and posts nothing" "0 no" \
 p=$(head -1 "$(state vf)/applied.txt"); grep -vx "$p" "$T/tv-vf/disabled" > "$T/tv-vf/disabled.new"; mv "$T/tv-vf/disabled.new" "$T/tv-vf/disabled"
 t "tv-verify fails on drift and posts the FAIL line as JSON" "1 yes yes" \
   "$(rcv vf firetv-stick-4k-max-2023=127.0.0.1:5555) $(grep -q "$p was re-enabled" "$T/hook-vf" && echo yes || echo no) $(grep -q '^{"content": "tv-verify: 1 of 1 TVs failed' "$T/hook-vf" && echo yes || echo no)"
+# The URL holds the webhook's token, and every local user can read a command line.
+t "tv-verify gives curl the webhook URL in a config on stdin, not on its command line" "no yes" \
+  "$(grep -q 'hook\.example\.invalid' "$T/hook-vf.args" && echo yes || echo no) $(grep -qxF 'url = "https://hook.example.invalid/x"' "$T/hook-vf.config" && echo yes || echo no)"
 tv vg; touch "$T/tv-vg/unplugged"
 t "tv-verify counts a TV that does not answer as failed" "1 yes" \
   "$(rcv vg firetv-stick-4k-max-2023=127.0.0.1:5555) $(grep -q 'error: no shell' "$T/hook-vg" && echo yes || echo no)"
@@ -721,6 +727,8 @@ t "tv-verify reports a TV that has forgotten this computer's key in those words"
   "$(TWEAK_TIMEOUT=2 rcv vu firetv-stick-4k-max-2023=127.0.0.1:5555) $(grep -q 'has not authorised this computer' "$T/hook-vu" && echo yes || echo no)"
 t "tv-verify refuses a target without a profile, a bad profile name and a plain-http webhook before connecting" "2 2 2" \
   "$(rcv vf 127.0.0.1:5555) $(rcv vf 'bad profile=127.0.0.1:5555') $(rcv vf --webhook http://hook.example.invalid/x firetv-stick-4k-max-2023=127.0.0.1:5555)"
+t "tv-verify refuses a webhook URL of two lines, which would add a line to curl's config" 2 \
+  "$(rcv vf --webhook "$(printf 'https://hook.example.invalid/x\noutput = /dev/null')" firetv-stick-4k-max-2023=127.0.0.1:5555)"
 # A report too long for one message is cut between lines: here a cut at a byte count lands inside a dash.
 cat > "$T/longverify" <<'EOF'
 #!/bin/sh
@@ -735,6 +743,15 @@ posted=$(LC_ALL=C awk '{ gsub(/\\n/, "\n"); print }' "$T/hook-long" 2>/dev/null 
     | LC_ALL=C grep -a '^  FAIL ' || true)
 t "tv-verify cuts a long report between lines, so the webhook gets valid UTF-8" "yes 0" \
   "$([ -n "$posted" ] && echo yes || echo no) $(printf '%s\n' "$posted" | LC_ALL=C grep -acvxF -- "$fail_line" || true)"
+cat > "$T/quoteverify" <<'EOF'
+#!/bin/sh
+printf '%s\n' '  FAIL a "quoted" value with a \ backslash'; exit 1
+EOF
+( TWEAK_SH=$T/quoteverify FAKE_HOOK=$T/hook-quote PATH=$T/hookbin:$PATH WEBHOOK_URL=https://hook.example.invalid/x \
+    sh "$ROOT/homelab/tv-verify.sh" v=127.0.0.1:5555 ) >/dev/null 2>&1 || true
+t "tv-verify escapes quotes and backslashes for JSON, and again for curl's config" \
+  '{"content": "tv-verify: 1 of 1 TVs failed\nFAIL  v 127.0.0.1:5555\n  FAIL a \"quoted\" value with a \\ backslash"}' \
+  "$(cat "$T/hook-quote" 2>/dev/null)"
 
 [ "$fail" -eq 0 ] && echo "all passed" || echo "FAILURES"
 exit "$fail"
