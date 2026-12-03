@@ -62,6 +62,7 @@ changes.
 
 - `restore` works only from the per-TV state (`applied.txt`, `settings.txt`, `home.txt`,
   `apps.txt`, `baseline.txt`) and keeps whatever it could not undo; that record must never be lost.
+  A package or app the TV answers is not installed has nothing left to undo, and leaves the record.
 - `settings.txt` keeps originals shell-quoted, `null` for unset; bare tokens from older versions are
   still read.
 - A profile gives an entry up by dropping it: `verify` reports a recorded package or setting that
