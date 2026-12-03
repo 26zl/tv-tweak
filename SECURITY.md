@@ -17,4 +17,5 @@ and CVE-2023-43955.
 
 ## Supported versions
 
-The latest release and `main`. This is a one-person project maintained on a best-effort basis.
+`main`, which `git pull` updates a clone to; there are no separate releases. This is a one-person
+project maintained on a best-effort basis.
