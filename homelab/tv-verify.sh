@@ -58,8 +58,10 @@ done
 
 if [ "$bad" -gt 0 ] && [ -n "$WEBHOOK" ]; then
     # JSON by hand: tabs to spaces, backslashes and quotes escaped, newlines as \n; a Discord message
-    # takes 2000 characters, so the report is cut well under that.
-    body=$(printf '%s' "$report" | head -c 1800 | tr '\t' ' ' | sed 's/\\/\\\\/g; s/"/\\"/g' \
+    # takes 2000 characters, so the report is cut well under that, between lines: a cut inside a
+    # character such as the dash in tweak.sh's messages leaves invalid UTF-8, which is not JSON.
+    body=$(printf '%s' "$report" | awk '{ n += length($0) + 1; if (n > 1800) exit; print }' \
+        | tr '\t' ' ' | sed 's/\\/\\\\/g; s/"/\\"/g' \
         | awk 'NR > 1 {printf "\\n"} {printf "%s", $0}')
     printf '{"content": "tv-verify: %s of %s TVs failed\\n%s"}' "$bad" "$n" "$body" \
         | curl -fsS -m 20 -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK" >/dev/null \

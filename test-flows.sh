@@ -721,6 +721,17 @@ t "tv-verify reports a TV that has forgotten this computer's key in those words"
   "$(TWEAK_TIMEOUT=2 rcv vu firetv-stick-4k-max-2023=127.0.0.1:5555) $(grep -q 'has not authorised this computer' "$T/hook-vu" && echo yes || echo no)"
 t "tv-verify refuses a target without a profile, a bad profile name and a plain-http webhook before connecting" "2 2 2" \
   "$(rcv vf 127.0.0.1:5555) $(rcv vf 'bad profile=127.0.0.1:5555') $(rcv vf --webhook http://hook.example.invalid/x firetv-stick-4k-max-2023=127.0.0.1:5555)"
+# A report too long for one message is cut between lines: here a cut at a byte count lands inside a dash.
+cat > "$T/longverify" <<'EOF'
+#!/bin/sh
+i=0; while [ "$i" -lt 100 ]; do echo '  FAIL ————————————————————'; i=$((i + 1)); done; exit 1
+EOF
+( TWEAK_SH=$T/longverify FAKE_HOOK=$T/hook-long PATH=$T/hookbin:$PATH WEBHOOK_URL=https://hook.example.invalid/x \
+    sh "$ROOT/homelab/tv-verify.sh" v=127.0.0.1:5555 ) >/dev/null 2>&1 || true
+if command -v iconv >/dev/null 2>&1; then
+    t "tv-verify cuts a long report between lines, so the webhook gets valid UTF-8" "yes" \
+      "$(iconv -f UTF-8 -t UTF-8 "$T/hook-long" >/dev/null 2>&1 && echo yes || echo no)"
+fi
 
 [ "$fail" -eq 0 ] && echo "all passed" || echo "FAILURES"
 exit "$fail"
