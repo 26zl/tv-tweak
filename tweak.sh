@@ -91,6 +91,13 @@ pkg_list() {
 # After a failure: is the TV still answering? A lost connection stops the run instead of turning
 # every remaining step into a FAILED line.
 alive() { sh_ true >/dev/null 2>&1; }
+# True only when the TV answers that a package is not installed: one removed since, by hand or by a
+# firmware update, leaves nothing to undo, while a TV that cannot say keeps the record.
+not_on_tv() {
+    is_pkg "$1" || return 1
+    _l=$(dev "pm list packages $1") || return 1
+    ! printf '%s\n' "$_l" | grep -qxF -- "package:$1"
+}
 # The TV's own reason for a failure, short: $1 is what it printed, $2 the exit status, $3 the time
 # limit it ran under. A timed-out call ends in 124 (timeout), 142 (perl's alarm) or, when timeout's
 # own signal reaches it first, 143.
@@ -618,7 +625,10 @@ cmd_restore() {
                     echo "  enabled $p"; n=$((n + 1)); continue
                 else
                     rc=$?
-                    if alive; then echo "  FAILED  $p: $(reason "$out" "$rc")" >&2; else gone=1; fi
+                    if ! alive; then gone=1
+                    elif not_on_tv "$p"; then echo "  gone    $p: no longer on the TV, nothing to re-enable"; continue
+                    else echo "  FAILED  $p: $(reason "$out" "$rc")" >&2
+                    fi
                 fi
             fi
             echo "$p" >> "$applied.left"
@@ -666,7 +676,12 @@ cmd_restore() {
                 if out=$(timed 120 "$ADB" -s "$DEVICE" uninstall "$p" 2>&1 </dev/null); then
                     echo "  uninstalled $p"
                 else
-                    rc=$?; echo "  FAILED   $p: $(reason "$out" "$rc" 120)" >&2; echo "$p" >> "$STATE/apps.txt.left"; left=$((left + 1))
+                    rc=$?
+                    if not_on_tv "$p"; then
+                        echo "  gone     $p: no longer on the TV, nothing to remove"
+                    else
+                        echo "  FAILED   $p: $(reason "$out" "$rc" 120)" >&2; echo "$p" >> "$STATE/apps.txt.left"; left=$((left + 1))
+                    fi
                 fi
             done < "$STATE/apps.txt"
             if [ -s "$STATE/apps.txt.left" ]; then mv "$STATE/apps.txt.left" "$STATE/apps.txt"; else rm -f "$STATE/apps.txt" "$STATE/apps.txt.left"; fi

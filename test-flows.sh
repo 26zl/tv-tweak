@@ -59,7 +59,9 @@ case $1 in
         grep -qxF "$pkg" "$S/installed" || echo "$pkg" >> "$S/installed"
         grep -qxF "$pkg" "$S/thirdparty" || echo "$pkg" >> "$S/thirdparty"
         echo Success ;;
+    # As with the real adb, an app that is not installed fails rather than passing as a no-op.
     uninstall)
+        grep -qxF -- "$2" "$S/installed" || { echo 'Failure [DELETE_FAILED_INTERNAL_ERROR]'; exit 1; }
         for f in installed thirdparty; do grep -vxF "$2" "$S/$f" > "$S/$f.tmp" || true; mv "$S/$f.tmp" "$S/$f"; done
         echo Success ;;
     *) echo "fake adb: unsupported: $*" >&2; exit 1 ;;
@@ -334,6 +336,12 @@ tv allon; awk '$1 ~ /^(ads|promo|ota|cruft)$/ {print $2}' "$ROOT/devices/firetv-
 run allon debloat >/dev/null 2>&1; run allon tune >/dev/null 2>&1
 t "restore works after a debloat that found everything already off" "0 3" \
   "$(rc allon restore) $(setting allon secure location_mode)"
+# A package that a firmware update has removed since cannot be re-enabled, and need not be.
+tv fwrm; run fwrm debloat >/dev/null 2>&1; p=$(head -1 "$(state fwrm)/applied.txt")
+for f in installed disabled; do grep -vx "$p" "$T/tv-fwrm/$f" > "$T/tv-fwrm/$f.new"; mv "$T/tv-fwrm/$f.new" "$T/tv-fwrm/$f"; done
+out=$(run fwrm restore 2>&1) && r=0 || r=$?
+t "restore passes over a package no longer on the TV, says so, and finishes" "0 yes none" \
+  "$r $(echo "$out" | grep -q "^  gone  *$p: no longer on the TV" && echo yes || echo no) $(ls "$(state fwrm)/applied.txt" 2>/dev/null || echo none)"
 
 # A read that fails is an error, never an empty answer.
 tv rd; echo com.amazon.firebat >> "$T/tv-rd/disabled"; touch "$T/tv-rd/fail_list_disabled"
@@ -610,6 +618,11 @@ apps restore >/dev/null 2>&1 || true
 t "restore leaves sideloads alone without --apps" "yes" "$(grep -qx com.example.a "$T/tv-ap/thirdparty" && echo yes)"
 t "restore --apps removes everything apps added" "0 none" \
   "$(if apps restore --apps >/dev/null 2>&1; then echo 0; else echo $?; fi) $(if [ -s "$T/tv-ap/thirdparty" ]; then cat "$T/tv-ap/thirdparty"; else echo none; fi)"
+tv ap; apps apps >/dev/null 2>&1 || true
+for f in installed thirdparty; do grep -vx com.example.fd "$T/tv-ap/$f" > "$T/tv-ap/$f.new"; mv "$T/tv-ap/$f.new" "$T/tv-ap/$f"; done
+out=$(apps restore --apps 2>&1) && r=0 || r=$?
+t "restore --apps passes over an app removed by hand since, says so, and finishes" "0 yes none" \
+  "$r $(echo "$out" | grep -q '^  gone  *com.example.fd: no longer on the TV' && echo yes || echo no) $(ls "$(state ap)/apps.txt" 2>/dev/null || echo none)"
 
 tv inf
 t "info shows the security patch level beside the build" "yes" \
