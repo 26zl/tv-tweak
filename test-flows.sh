@@ -728,10 +728,13 @@ i=0; while [ "$i" -lt 100 ]; do echo '  FAIL ———————————�
 EOF
 ( TWEAK_SH=$T/longverify FAKE_HOOK=$T/hook-long PATH=$T/hookbin:$PATH WEBHOOK_URL=https://hook.example.invalid/x \
     sh "$ROOT/homelab/tv-verify.sh" v=127.0.0.1:5555 ) >/dev/null 2>&1 || true
-if command -v iconv >/dev/null 2>&1; then
-    t "tv-verify cuts a long report between lines, so the webhook gets valid UTF-8" "yes" \
-      "$(iconv -f UTF-8 -t UTF-8 "$T/hook-long" >/dev/null 2>&1 && echo yes || echo no)"
-fi
+# Every FAIL line that reached the webhook is whole; comparing bytes needs no iconv, which differs
+# between macOS and GNU.
+fail_line='  FAIL ————————————————————'
+posted=$(LC_ALL=C awk '{ gsub(/\\n/, "\n"); print }' "$T/hook-long" 2>/dev/null | LC_ALL=C sed 's/"}$//' \
+    | LC_ALL=C grep -a '^  FAIL ' || true)
+t "tv-verify cuts a long report between lines, so the webhook gets valid UTF-8" "yes 0" \
+  "$([ -n "$posted" ] && echo yes || echo no) $(printf '%s\n' "$posted" | LC_ALL=C grep -acvxF -- "$fail_line" || true)"
 
 [ "$fail" -eq 0 ] && echo "all passed" || echo "FAILURES"
 exit "$fail"
