@@ -373,6 +373,9 @@ tv sp; echo "Living Room TV" > "$T/tv-sp/settings/global/device_name"
 TWEAK_SH=$T/sp/tweak.sh run sp tune >/dev/null 2>&1; TWEAK_SH=$T/sp/tweak.sh run sp tune >/dev/null 2>&1
 TWEAK_SH=$T/sp/tweak.sh run sp restore >/dev/null 2>&1
 t "an original with spaces comes back whole" "Living Room TV" "$(setting sp global device_name)"
+tv bs; printf '%s\n' 'Den\cTV' > "$T/tv-bs/settings/global/device_name"
+TWEAK_SH=$T/sp/tweak.sh run bs tune >/dev/null 2>&1; TWEAK_SH=$T/sp/tweak.sh run bs restore >/dev/null 2>&1
+t "... and one with a backslash, which echo in dash and macOS's sh would cut short" 'Den\cTV' "$(setting bs global device_name)"
 tv ml; printf 'two\nlines\n' > "$T/tv-ml/settings/global/window_animation_scale"
 t "a value that spans lines is left alone" "1 two" \
   "$(rc ml tune) $(head -1 "$T/tv-ml/settings/global/window_animation_scale")"

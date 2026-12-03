@@ -259,7 +259,7 @@ put_setting() {
     fi
     mkdir -p "$STATE"
     { awk -v n="$1" -v k="$2" '!($1 == n && $2 == k)' "$SETTINGS_FILE" 2>/dev/null || true
-      echo "$1 $2 $3 $old"; } > "$SETTINGS_FILE.tmp"
+      printf '%s\n' "$1 $2 $3 $old"; } > "$SETTINGS_FILE.tmp"
     mv "$SETTINGS_FILE.tmp" "$SETTINGS_FILE"
     if out=$(sh_ settings put "$1" "$2" "$3" 2>&1); then
         echo "  $2 = $3"
@@ -596,7 +596,7 @@ restore_cmd() {
         null|'') echo "settings delete $1 $2" ;;
         \'*\') inner=${3#\'}; inner=${inner%\'}
                case $(printf '%s' "$inner" | sed "s/'\\\\''//g") in *\'*) return 1 ;; esac
-               echo "settings put $1 $2 $3" ;;
+               printf '%s\n' "settings put $1 $2 $3" ;;
         *) is_tok "$3" || return 1; echo "settings put $1 $2 $(q "$3")" ;;
     esac
 }
@@ -662,7 +662,7 @@ cmd_restore() {
                     if alive; then echo "  FAILED   $key: $(reason "$out" "$rc")" >&2; else gone=1; fi
                 fi
             fi
-            echo "$ns $key $val $old" >> "$SETTINGS_FILE.left"
+            printf '%s\n' "$ns $key $val $old" >> "$SETTINGS_FILE.left"
         done < "$SETTINGS_FILE"
         k=$(grep -c . "$SETTINGS_FILE.left" || true)
         if [ "$k" -gt 0 ]; then mv "$SETTINGS_FILE.left" "$SETTINGS_FILE"; left=$((left + k)); else rm -f "$SETTINGS_FILE" "$SETTINGS_FILE.left"; fi
