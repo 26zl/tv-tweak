@@ -540,6 +540,15 @@ check_tiers() {
     done
 }
 
+# Record what this tool turned off. Restoring from this list rather than from packages.conf keeps
+# working after the config is edited, and never re-enables something the user had already disabled
+# themselves.
+record_applied() {
+    if ! grep -qxF -- "$1" "$BASELINE" && ! grep -qxF -- "$1" "$APPLIED"; then
+        echo "$1" >> "$APPLIED"
+    fi
+}
+
 cmd_debloat() {
     # shellcheck disable=SC2086  # deliberate word splitting into separate tier arguments
     if [ $# -eq 0 ]; then set -- $tiers; fi
@@ -558,16 +567,16 @@ cmd_debloat() {
         fi
         if [ -n "$DRY_RUN" ]; then echo "  would disable $p"; ok=$((ok + 1)); continue; fi
         if out=$(sh_ pm disable-user --user 0 "$p" 2>&1); then
-            ok=$((ok + 1)); echo "  disabled $p"
-            # Record what this tool actually turned off. Restoring from this list rather than
-            # from packages.conf keeps working after the config is edited, and never re-enables
-            # something the user had already disabled themselves.
-            if ! grep -qxF -- "$p" "$BASELINE" && ! grep -qxF -- "$p" "$APPLIED"; then
-                echo "$p" >> "$APPLIED"
-            fi
+            ok=$((ok + 1)); echo "  disabled $p"; record_applied "$p"
         else
             rc=$?; fail=$((fail + 1)); echo "  FAILED   $p: $(reason "$out" "$rc")" >&2
-            alive || die "lost the connection to $DEVICE; the $ok disabled so far are recorded — run debloat again when the TV is back"
+            # No answer is not a refusal: a disable that landed anyway would pass for the owner's on the
+            # next run, so it is recorded, and restore re-enabling one that stayed on does no harm.
+            if ! alive; then
+                record_applied "$p"
+                die "lost the connection to $DEVICE; the $ok disabled so far are recorded — run debloat again when the TV is back"
+            fi
+            case $rc in 124|137|142|143) record_applied "$p" ;; esac
         fi
     done
     if [ -n "$DRY_RUN" ]; then echo "would disable $ok, already off $already"

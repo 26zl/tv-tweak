@@ -103,6 +103,8 @@ case $1 in
         mv "$S/disabled.tmp" "$S/disabled"
         if [ "$verb" = disable-user ]; then
             echo "$p" >> "$S/disabled"; echo "Package $p new state: disabled-user"
+            # disable_then_drop: the disable lands, and the connection goes before its answer.
+            if grep -qxF -- "$p" "$S/disable_then_drop" 2>/dev/null; then touch "$S/unplugged"; echo 'error: closed' >&2; exit 1; fi
         else
             echo "Package $p new state: enabled"
         fi ;;
@@ -327,6 +329,12 @@ t "... and the rest stays recorded" "yes yes" \
   "$([ -s "$(state drop)/applied.txt" ] && echo yes) $([ -s "$(state drop)/settings.txt" ] && echo yes)"
 rm "$T/tv-drop/offline_after"
 t "... so restore can finish later" "0 $(disabled rt)" "$(rc drop restore) $(disabled drop)"
+# A disable that lands as the connection goes is recorded too: the next run finds the package off,
+# and would take it for one the owner disabled.
+tv dd; echo com.amazon.tv.acr > "$T/tv-dd/disable_then_drop"
+t "a TV that drops off mid-debloat stops it with exit 1" 1 "$(rc dd debloat)"
+rm "$T/tv-dd/unplugged" "$T/tv-dd/disable_then_drop"; run dd debloat >/dev/null 2>&1
+t "... and restore still undoes the disable that landed as it went" "0 $(disabled rt)" "$(rc dd restore) $(disabled dd)"
 
 tv so; run so tune >/dev/null 2>&1; run so dns dns.example.com --force >/dev/null 2>&1; run so sleep never >/dev/null 2>&1
 t "restore rolls settings back when no package was recorded" 0 "$(rc so restore)"
@@ -374,6 +382,8 @@ if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1 || 
     tv hang; echo 'disable-user --user 0 com.amazon.tv.acr' > "$T/tv-hang/hang_on"
     t "a command that never answers times out" "1 no answer within 2s" \
       "$(TWEAK_TIMEOUT=2 rc hang debloat ads) $(TWEAK_TIMEOUT=2 run hang debloat ads 2>&1 >/dev/null | sed -n 's/.*acr: //p')"
+    t "... and is recorded, since it may land all the same" "yes" \
+      "$(grep -qx com.amazon.tv.acr "$(state hang)/applied.txt" && echo yes || echo no)"
 fi
 
 # The undo record lives outside the clone, one per TV.
