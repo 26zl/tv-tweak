@@ -94,10 +94,12 @@ to see exactly what will change:
 
 `debloat` appends everything it disables to `applied.txt` in the TV's state directory (see
 [Layout](#layout)), and every setting written goes to `settings.txt` with its original value,
-recorded before the write. `restore` reverses exactly those, so it stays correct after you edit `packages.conf` and
+recorded before the write; a disable that got no answer is recorded too, as it may have landed.
+`restore` reverses exactly those, so it stays correct after you edit `packages.conf` and
 never touches what you had already disabled yourself. Packages and settings are restored
 independently; whatever fails stays recorded and `restore` exits 1, so running it again finishes
-the job. A TV that stops answering ends the run instead of turning every remaining step into a
+the job. A package or app that the TV no longer has, removed by hand or by a firmware update, has
+nothing left to undo and leaves the record. A TV that stops answering ends the run instead of turning every remaining step into a
 failure, and each adb call gives up after `TWEAK_TIMEOUT` seconds (60 by default). A read that
 fails is an error, never an empty answer.
 

@@ -59,7 +59,9 @@ case $1 in
         grep -qxF "$pkg" "$S/installed" || echo "$pkg" >> "$S/installed"
         grep -qxF "$pkg" "$S/thirdparty" || echo "$pkg" >> "$S/thirdparty"
         echo Success ;;
+    # As with the real adb, an app that is not installed fails rather than passing as a no-op.
     uninstall)
+        grep -qxF -- "$2" "$S/installed" || { echo 'Failure [DELETE_FAILED_INTERNAL_ERROR]'; exit 1; }
         for f in installed thirdparty; do grep -vxF "$2" "$S/$f" > "$S/$f.tmp" || true; mv "$S/$f.tmp" "$S/$f"; done
         echo Success ;;
     *) echo "fake adb: unsupported: $*" >&2; exit 1 ;;
@@ -101,6 +103,8 @@ case $1 in
         mv "$S/disabled.tmp" "$S/disabled"
         if [ "$verb" = disable-user ]; then
             echo "$p" >> "$S/disabled"; echo "Package $p new state: disabled-user"
+            # disable_then_drop: the disable lands, and the connection goes before its answer.
+            if grep -qxF -- "$p" "$S/disable_then_drop" 2>/dev/null; then touch "$S/unplugged"; echo 'error: closed' >&2; exit 1; fi
         else
             echo "Package $p new state: enabled"
         fi ;;
@@ -182,7 +186,7 @@ chmod +x "$T/bin/adb" "$T/dev"/*
 # tv <name> [profile]: a fresh simulated Fire TV Stick 4K Max built from the profile's own lists.
 tv() {
     # Not P, which the tests use for a scratch profile they edit: with P set here, an edit made after
-    # tv landed in the clone's own devices/.
+    # tv would land in the clone's own devices/.
     S=$T/tv-$1; src=$ROOT/devices/${2:-firetv-stick-4k-max-2023}
     rm -rf "$S"; mkdir -p "$S/settings/global" "$S/settings/secure" "$S/settings/system"
     {
@@ -214,7 +218,7 @@ PROPS
 }
 # run <tv> <args...>: tweak.sh against that TV, with its own state directory; `TWEAK_SH=<script> run`
 # uses another script for that call. macOS's /bin/sh keeps an assignment made in front of a function
-# call after it returns, and every later test ran the scratch copy, so run clears TWEAK_SH.
+# call after it returns, which would leave every later test on the scratch copy, so run clears TWEAK_SH.
 run() {
     s=$1; shift
     script=${TWEAK_SH:-$ROOT/tweak.sh}; unset TWEAK_SH
@@ -262,7 +266,7 @@ t "a TV adb cannot reach says why, Local Network privacy on macOS" "yes" \
 
 # A TV that does not know this computer's key, or has forgotten it after a week unused, asks on its
 # screen. The run waits on that connection for the answer: three quick retries, each with a disconnect,
-# used to end it before anybody could reach the remote.
+# would end it before anybody could reach the remote.
 tv au; echo 2 > "$T/tv-au/unauthorised"
 out=$(FAKE_TV=$T/tv-au FAKE_DEV=$T/dev ADB=$T/bin/adb TWEAK_STATE=$T/state-au sh "$ROOT/tweak.sh" verify 2>&1 >/dev/null) && r=0 || r=$?
 t "a TV that wants authorising is found, and waited on until the prompt is accepted" "0 yes kept" \
@@ -325,6 +329,12 @@ t "... and the rest stays recorded" "yes yes" \
   "$([ -s "$(state drop)/applied.txt" ] && echo yes) $([ -s "$(state drop)/settings.txt" ] && echo yes)"
 rm "$T/tv-drop/offline_after"
 t "... so restore can finish later" "0 $(disabled rt)" "$(rc drop restore) $(disabled drop)"
+# A disable that lands as the connection goes is recorded too: the next run finds the package off,
+# and would take it for one the owner disabled.
+tv dd; echo com.amazon.tv.acr > "$T/tv-dd/disable_then_drop"
+t "a TV that drops off mid-debloat stops it with exit 1" 1 "$(rc dd debloat)"
+rm "$T/tv-dd/unplugged" "$T/tv-dd/disable_then_drop"; run dd debloat >/dev/null 2>&1
+t "... and restore still undoes the disable that landed as it went" "0 $(disabled rt)" "$(rc dd restore) $(disabled dd)"
 
 tv so; run so tune >/dev/null 2>&1; run so dns dns.example.com --force >/dev/null 2>&1; run so sleep never >/dev/null 2>&1
 t "restore rolls settings back when no package was recorded" 0 "$(rc so restore)"
@@ -334,6 +344,12 @@ tv allon; awk '$1 ~ /^(ads|promo|ota|cruft)$/ {print $2}' "$ROOT/devices/firetv-
 run allon debloat >/dev/null 2>&1; run allon tune >/dev/null 2>&1
 t "restore works after a debloat that found everything already off" "0 3" \
   "$(rc allon restore) $(setting allon secure location_mode)"
+# A package that a firmware update has removed since cannot be re-enabled, and need not be.
+tv fwrm; run fwrm debloat >/dev/null 2>&1; p=$(head -1 "$(state fwrm)/applied.txt")
+for f in installed disabled; do grep -vx "$p" "$T/tv-fwrm/$f" > "$T/tv-fwrm/$f.new"; mv "$T/tv-fwrm/$f.new" "$T/tv-fwrm/$f"; done
+out=$(run fwrm restore 2>&1) && r=0 || r=$?
+t "restore passes over a package no longer on the TV, says so, and finishes" "0 yes none" \
+  "$r $(echo "$out" | grep -q "^  gone  *$p: no longer on the TV" && echo yes || echo no) $(ls "$(state fwrm)/applied.txt" 2>/dev/null || echo none)"
 
 # A read that fails is an error, never an empty answer.
 tv rd; echo com.amazon.firebat >> "$T/tv-rd/disabled"; touch "$T/tv-rd/fail_list_disabled"
@@ -357,6 +373,9 @@ tv sp; echo "Living Room TV" > "$T/tv-sp/settings/global/device_name"
 TWEAK_SH=$T/sp/tweak.sh run sp tune >/dev/null 2>&1; TWEAK_SH=$T/sp/tweak.sh run sp tune >/dev/null 2>&1
 TWEAK_SH=$T/sp/tweak.sh run sp restore >/dev/null 2>&1
 t "an original with spaces comes back whole" "Living Room TV" "$(setting sp global device_name)"
+tv bs; printf '%s\n' 'Den\cTV' > "$T/tv-bs/settings/global/device_name"
+TWEAK_SH=$T/sp/tweak.sh run bs tune >/dev/null 2>&1; TWEAK_SH=$T/sp/tweak.sh run bs restore >/dev/null 2>&1
+t "... and one with a backslash, which echo in dash and macOS's sh would cut short" 'Den\cTV' "$(setting bs global device_name)"
 tv ml; printf 'two\nlines\n' > "$T/tv-ml/settings/global/window_animation_scale"
 t "a value that spans lines is left alone" "1 two" \
   "$(rc ml tune) $(head -1 "$T/tv-ml/settings/global/window_animation_scale")"
@@ -366,6 +385,8 @@ if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1 || 
     tv hang; echo 'disable-user --user 0 com.amazon.tv.acr' > "$T/tv-hang/hang_on"
     t "a command that never answers times out" "1 no answer within 2s" \
       "$(TWEAK_TIMEOUT=2 rc hang debloat ads) $(TWEAK_TIMEOUT=2 run hang debloat ads 2>&1 >/dev/null | sed -n 's/.*acr: //p')"
+    t "... and is recorded, since it may land all the same" "yes" \
+      "$(grep -qx com.amazon.tv.acr "$(state hang)/applied.txt" && echo yes || echo no)"
 fi
 
 # The undo record lives outside the clone, one per TV.
@@ -610,6 +631,11 @@ apps restore >/dev/null 2>&1 || true
 t "restore leaves sideloads alone without --apps" "yes" "$(grep -qx com.example.a "$T/tv-ap/thirdparty" && echo yes)"
 t "restore --apps removes everything apps added" "0 none" \
   "$(if apps restore --apps >/dev/null 2>&1; then echo 0; else echo $?; fi) $(if [ -s "$T/tv-ap/thirdparty" ]; then cat "$T/tv-ap/thirdparty"; else echo none; fi)"
+tv ap; apps apps >/dev/null 2>&1 || true
+for f in installed thirdparty; do grep -vx com.example.fd "$T/tv-ap/$f" > "$T/tv-ap/$f.new"; mv "$T/tv-ap/$f.new" "$T/tv-ap/$f"; done
+out=$(apps restore --apps 2>&1) && r=0 || r=$?
+t "restore --apps passes over an app removed by hand since, says so, and finishes" "0 yes none" \
+  "$r $(echo "$out" | grep -q '^  gone  *com.example.fd: no longer on the TV' && echo yes || echo no) $(ls "$(state ap)/apps.txt" 2>/dev/null || echo none)"
 
 tv inf
 t "info shows the security patch level beside the build" "yes" \
@@ -672,8 +698,11 @@ t "... before anything is disabled" "$before" "$(disabled semi)"
 mkdir -p "$T/hookbin"
 cat > "$T/hookbin/curl" <<'EOF'
 #!/bin/sh
-# Fake webhook: keeps the body it is handed on stdin.
-cat > "$FAKE_HOOK"
+# Fake webhook: keeps its arguments and the config it reads on stdin (-K -), and in $FAKE_HOOK the
+# body from that config, unescaped as curl does.
+printf '%s\n' "$*" > "$FAKE_HOOK.args"
+cat > "$FAKE_HOOK.config"
+sed -n 's/^data-binary = "\(.*\)"$/\1/p' "$FAKE_HOOK.config" | sed 's/\\\\/\\/g; s/\\"/"/g' > "$FAKE_HOOK"
 EOF
 chmod +x "$T/hookbin/curl"
 # tvv <tv> <args...>: tv-verify.sh with that TV's fake adb and state; the webhook lands in $T/hook-<tv>.
@@ -686,6 +715,9 @@ t "tv-verify passes a TV without drift and posts nothing" "0 no" \
 p=$(head -1 "$(state vf)/applied.txt"); grep -vx "$p" "$T/tv-vf/disabled" > "$T/tv-vf/disabled.new"; mv "$T/tv-vf/disabled.new" "$T/tv-vf/disabled"
 t "tv-verify fails on drift and posts the FAIL line as JSON" "1 yes yes" \
   "$(rcv vf firetv-stick-4k-max-2023=127.0.0.1:5555) $(grep -q "$p was re-enabled" "$T/hook-vf" && echo yes || echo no) $(grep -q '^{"content": "tv-verify: 1 of 1 TVs failed' "$T/hook-vf" && echo yes || echo no)"
+# The URL holds the webhook's token, and every local user can read a command line.
+t "tv-verify gives curl the webhook URL in a config on stdin, not on its command line" "no yes" \
+  "$(grep -q 'hook\.example\.invalid' "$T/hook-vf.args" && echo yes || echo no) $(grep -qxF 'url = "https://hook.example.invalid/x"' "$T/hook-vf.config" && echo yes || echo no)"
 tv vg; touch "$T/tv-vg/unplugged"
 t "tv-verify counts a TV that does not answer as failed" "1 yes" \
   "$(rcv vg firetv-stick-4k-max-2023=127.0.0.1:5555) $(grep -q 'error: no shell' "$T/hook-vg" && echo yes || echo no)"
@@ -695,6 +727,31 @@ t "tv-verify reports a TV that has forgotten this computer's key in those words"
   "$(TWEAK_TIMEOUT=2 rcv vu firetv-stick-4k-max-2023=127.0.0.1:5555) $(grep -q 'has not authorised this computer' "$T/hook-vu" && echo yes || echo no)"
 t "tv-verify refuses a target without a profile, a bad profile name and a plain-http webhook before connecting" "2 2 2" \
   "$(rcv vf 127.0.0.1:5555) $(rcv vf 'bad profile=127.0.0.1:5555') $(rcv vf --webhook http://hook.example.invalid/x firetv-stick-4k-max-2023=127.0.0.1:5555)"
+t "tv-verify refuses a webhook URL of two lines, which would add a line to curl's config" 2 \
+  "$(rcv vf --webhook "$(printf 'https://hook.example.invalid/x\noutput = /dev/null')" firetv-stick-4k-max-2023=127.0.0.1:5555)"
+# A report too long for one message is cut between lines: here a cut at a byte count lands inside a dash.
+cat > "$T/longverify" <<'EOF'
+#!/bin/sh
+i=0; while [ "$i" -lt 100 ]; do echo '  FAIL ————————————————————'; i=$((i + 1)); done; exit 1
+EOF
+( TWEAK_SH=$T/longverify FAKE_HOOK=$T/hook-long PATH=$T/hookbin:$PATH WEBHOOK_URL=https://hook.example.invalid/x \
+    sh "$ROOT/homelab/tv-verify.sh" v=127.0.0.1:5555 ) >/dev/null 2>&1 || true
+# Every FAIL line that reached the webhook is whole; comparing bytes needs no iconv, which differs
+# between macOS and GNU.
+fail_line='  FAIL ————————————————————'
+posted=$(LC_ALL=C awk '{ gsub(/\\n/, "\n"); print }' "$T/hook-long" 2>/dev/null | LC_ALL=C sed 's/"}$//' \
+    | LC_ALL=C grep -a '^  FAIL ' || true)
+t "tv-verify cuts a long report between lines, so the webhook gets valid UTF-8" "yes 0" \
+  "$([ -n "$posted" ] && echo yes || echo no) $(printf '%s\n' "$posted" | LC_ALL=C grep -acvxF -- "$fail_line" || true)"
+cat > "$T/quoteverify" <<'EOF'
+#!/bin/sh
+printf '%s\n' '  FAIL a "quoted" value with a \ backslash'; exit 1
+EOF
+( TWEAK_SH=$T/quoteverify FAKE_HOOK=$T/hook-quote PATH=$T/hookbin:$PATH WEBHOOK_URL=https://hook.example.invalid/x \
+    sh "$ROOT/homelab/tv-verify.sh" v=127.0.0.1:5555 ) >/dev/null 2>&1 || true
+t "tv-verify escapes quotes and backslashes for JSON, and again for curl's config" \
+  '{"content": "tv-verify: 1 of 1 TVs failed\nFAIL  v 127.0.0.1:5555\n  FAIL a \"quoted\" value with a \\ backslash"}' \
+  "$(cat "$T/hook-quote" 2>/dev/null)"
 
 [ "$fail" -eq 0 ] && echo "all passed" || echo "FAILURES"
 exit "$fail"

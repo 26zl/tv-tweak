@@ -102,10 +102,10 @@ All `armeabi-v7a` — **this device is 32-bit** and rejects `arm64-v8a`.
 | App | Package | Why |
 | --- | --- | --- |
 | TV Bro 2.1.6 | `com.phlox.tvwebbrowser` | D-pad browser replacing Silk; the `geckoExcluded` build is 6.8 MB against 150 MB, and this device has 1.7 GB RAM |
-| Obtainium 1.7.4 | `dev.imranr.obtainium` | Installs and updates apps from GitHub releases |
+| Obtainium 1.7.5 | `dev.imranr.obtainium` | Installs and updates apps from GitHub releases |
 | F-Droid | `org.fdroid.fdroid` | FOSS repository |
-| Mullvad 2026.12 | `net.mullvad.mullvadvpn` | VPN, with a proper leanback icon |
-| Tailscale 1.104.7 (optional) | `com.tailscale.ipn` | Reaches a media server on a tailnet; the Appstore marks it *Not available on this device*, so `apps com.tailscale.ipn` installs Tailscale's own universal APK, which carries `armeabi-v7a` |
+| Mullvad 2026.13 | `net.mullvad.mullvadvpn` | VPN, with a proper leanback icon |
+| Tailscale 1.106.3 (optional) | `com.tailscale.ipn` | Reaches a media server on a tailnet; the Appstore marks it *Not available on this device*, so `apps com.tailscale.ipn` installs Tailscale's own universal APK, which carries `armeabi-v7a` |
 
 F-Droid declares `LAUNCHER` but not `LEANBACK_LAUNCHER`. Fire OS lists it under Your Apps &
 Channels anyway — unlike stock Android TV, which hides non-leanback apps entirely. Use

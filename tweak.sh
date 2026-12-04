@@ -25,8 +25,8 @@ fi
 PROFILE=${TWEAK_PROFILE:-}
 CONF=${TWEAK_CONF:-}
 MEDIA_APPS=${TWEAK_MEDIA_APPS:-}
-# The undo record lives outside the clone, one directory per TV: in backups/ inside the clone a
-# re-clone or `git clean -fdx` took it away, and two TVs of one model shared and overwrote it.
+# The undo record lives outside the clone, one directory per TV, so a re-clone or `git clean -fdx`
+# cannot take it away and two TVs of one model cannot overwrite each other's.
 if [ -n "${TWEAK_STATE:-}" ]; then STATE_ROOT=$TWEAK_STATE
 elif [ "$(uname -s)" = Darwin ]; then STATE_ROOT="$HOME/Library/Application Support/tv-tweak"
 else STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/tv-tweak"
@@ -82,7 +82,7 @@ sh_() { timed "$ADB_TIMEOUT" "$ADB" -s "$DEVICE" shell "$@" </dev/null; }
 kept() { printf '%s\n' "$PROTECTED" | grep -qxF -- "$1"; }
 
 # Reads from the TV. A failed read is an error, never an empty answer: an unreadable list of disabled
-# packages, as right after a reboot, once made verify print "ok" and backup record nothing.
+# packages, as right after a reboot, would make verify print "ok" and backup record nothing.
 dev() { _out=$(sh_ "$@") || return 1; printf '%s\n' "$_out" | tr -d '\r'; }
 pkg_list() {
     _out=$(dev "pm list packages $1") || die "could not read the package list from $DEVICE (pm list packages $1)"
@@ -91,6 +91,13 @@ pkg_list() {
 # After a failure: is the TV still answering? A lost connection stops the run instead of turning
 # every remaining step into a FAILED line.
 alive() { sh_ true >/dev/null 2>&1; }
+# True only when the TV answers that a package is not installed: one removed since, by hand or by a
+# firmware update, leaves nothing to undo, while a TV that cannot say keeps the record.
+not_on_tv() {
+    is_pkg "$1" || return 1
+    _l=$(dev "pm list packages $1") || return 1
+    ! printf '%s\n' "$_l" | grep -qxF -- "package:$1"
+}
 # The TV's own reason for a failure, short: $1 is what it printed, $2 the exit status, $3 the time
 # limit it ran under. A timed-out call ends in 124 (timeout), 142 (perl's alarm) or, when timeout's
 # own signal reaches it first, 143.
@@ -108,9 +115,9 @@ reason() {
 q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 # Every profile file goes through this one filter, so CRLF endings, stray spaces and a comment after
-# an entry mean the same everywhere; keep.conf used to read "pkg # note" as a different package and
-# leave pkg unprotected. A comment is a # at the start of a line or after whitespace, so a URL
-# fragment survives.
+# an entry mean the same everywhere: read any other way, "pkg # note" in keep.conf names a different
+# package and leaves pkg unprotected. A comment is a # at the start of a line or after whitespace, so
+# a URL fragment survives.
 conf_lines() {
     tr -d '\r' < "$1" | sed 's/^#.*//; s/[[:space:]]#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' \
         | grep -v '^$' || true
@@ -252,7 +259,7 @@ put_setting() {
     fi
     mkdir -p "$STATE"
     { awk -v n="$1" -v k="$2" '!($1 == n && $2 == k)' "$SETTINGS_FILE" 2>/dev/null || true
-      echo "$1 $2 $3 $old"; } > "$SETTINGS_FILE.tmp"
+      printf '%s\n' "$1 $2 $3 $old"; } > "$SETTINGS_FILE.tmp"
     mv "$SETTINGS_FILE.tmp" "$SETTINGS_FILE"
     if out=$(sh_ settings put "$1" "$2" "$3" 2>&1); then
         echo "  $2 = $3"
@@ -401,7 +408,7 @@ load_state() {
     # A baseline without a build is state that came from backups/, which never recorded one, and
     # firmware_warnings had nothing to compare for that TV. The build it had then is not known, so
     # note the one it has now: the next change is reported. Where the directory cannot be written,
-    # the run goes on without the warning, as it did before.
+    # the run goes on without the warning.
     if [ -z "$DRY_RUN" ] && [ -f "$BASELINE" ] && [ ! -f "$STATE/build.txt" ]; then
         { echo "$BUILD" > "$STATE/build.txt"; } 2>/dev/null || true
     fi
@@ -533,6 +540,15 @@ check_tiers() {
     done
 }
 
+# Record what this tool turned off. Restoring from this list rather than from packages.conf keeps
+# working after the config is edited, and never re-enables something the user had already disabled
+# themselves.
+record_applied() {
+    if ! grep -qxF -- "$1" "$BASELINE" && ! grep -qxF -- "$1" "$APPLIED"; then
+        echo "$1" >> "$APPLIED"
+    fi
+}
+
 cmd_debloat() {
     # shellcheck disable=SC2086  # deliberate word splitting into separate tier arguments
     if [ $# -eq 0 ]; then set -- $tiers; fi
@@ -551,16 +567,16 @@ cmd_debloat() {
         fi
         if [ -n "$DRY_RUN" ]; then echo "  would disable $p"; ok=$((ok + 1)); continue; fi
         if out=$(sh_ pm disable-user --user 0 "$p" 2>&1); then
-            ok=$((ok + 1)); echo "  disabled $p"
-            # Record what this tool actually turned off. Restoring from this list rather than
-            # from packages.conf keeps working after the config is edited, and never re-enables
-            # something the user had already disabled themselves.
-            if ! grep -qxF -- "$p" "$BASELINE" && ! grep -qxF -- "$p" "$APPLIED"; then
-                echo "$p" >> "$APPLIED"
-            fi
+            ok=$((ok + 1)); echo "  disabled $p"; record_applied "$p"
         else
             rc=$?; fail=$((fail + 1)); echo "  FAILED   $p: $(reason "$out" "$rc")" >&2
-            alive || die "lost the connection to $DEVICE; the $ok disabled so far are recorded — run debloat again when the TV is back"
+            # No answer is not a refusal: a disable that landed anyway would pass for the owner's on the
+            # next run, so it is recorded, and restore re-enabling one that stayed on does no harm.
+            if ! alive; then
+                record_applied "$p"
+                die "lost the connection to $DEVICE; the $ok disabled so far are recorded — run debloat again when the TV is back"
+            fi
+            case $rc in 124|137|142|143) record_applied "$p" ;; esac
         fi
     done
     if [ -n "$DRY_RUN" ]; then echo "would disable $ok, already off $already"
@@ -580,7 +596,7 @@ restore_cmd() {
         null|'') echo "settings delete $1 $2" ;;
         \'*\') inner=${3#\'}; inner=${inner%\'}
                case $(printf '%s' "$inner" | sed "s/'\\\\''//g") in *\'*) return 1 ;; esac
-               echo "settings put $1 $2 $3" ;;
+               printf '%s\n' "settings put $1 $2 $3" ;;
         *) is_tok "$3" || return 1; echo "settings put $1 $2 $(q "$3")" ;;
     esac
 }
@@ -618,7 +634,10 @@ cmd_restore() {
                     echo "  enabled $p"; n=$((n + 1)); continue
                 else
                     rc=$?
-                    if alive; then echo "  FAILED  $p: $(reason "$out" "$rc")" >&2; else gone=1; fi
+                    if ! alive; then gone=1
+                    elif not_on_tv "$p"; then echo "  gone    $p: no longer on the TV, nothing to re-enable"; continue
+                    else echo "  FAILED  $p: $(reason "$out" "$rc")" >&2
+                    fi
                 fi
             fi
             echo "$p" >> "$applied.left"
@@ -643,7 +662,7 @@ cmd_restore() {
                     if alive; then echo "  FAILED   $key: $(reason "$out" "$rc")" >&2; else gone=1; fi
                 fi
             fi
-            echo "$ns $key $val $old" >> "$SETTINGS_FILE.left"
+            printf '%s\n' "$ns $key $val $old" >> "$SETTINGS_FILE.left"
         done < "$SETTINGS_FILE"
         k=$(grep -c . "$SETTINGS_FILE.left" || true)
         if [ "$k" -gt 0 ]; then mv "$SETTINGS_FILE.left" "$SETTINGS_FILE"; left=$((left + k)); else rm -f "$SETTINGS_FILE" "$SETTINGS_FILE.left"; fi
@@ -666,7 +685,12 @@ cmd_restore() {
                 if out=$(timed 120 "$ADB" -s "$DEVICE" uninstall "$p" 2>&1 </dev/null); then
                     echo "  uninstalled $p"
                 else
-                    rc=$?; echo "  FAILED   $p: $(reason "$out" "$rc" 120)" >&2; echo "$p" >> "$STATE/apps.txt.left"; left=$((left + 1))
+                    rc=$?
+                    if not_on_tv "$p"; then
+                        echo "  gone     $p: no longer on the TV, nothing to remove"
+                    else
+                        echo "  FAILED   $p: $(reason "$out" "$rc" 120)" >&2; echo "$p" >> "$STATE/apps.txt.left"; left=$((left + 1))
+                    fi
                 fi
             done < "$STATE/apps.txt"
             if [ -s "$STATE/apps.txt.left" ]; then mv "$STATE/apps.txt.left" "$STATE/apps.txt"; else rm -f "$STATE/apps.txt" "$STATE/apps.txt.left"; fi
@@ -921,8 +945,8 @@ cmd_verify() {
 $APPS
 EOF
 
-    # Where Home goes, not what was set: a preference that Android ignores once let this print "ok"
-    # for a launcher the Home button never reached.
+    # Where Home goes, not what was set: a preference that Android ignores would pass a launcher the
+    # Home button never reaches.
     echo "--- home screen resolves ---"
     home=$(home_resolved) || die "could not read the launcher from $DEVICE"
     pref=$(home_pref) || die "could not read the preferred launcher from $DEVICE"
@@ -1134,8 +1158,8 @@ cmd_home() {
 
 # ADB left on — classic TCP 5555 above all, which is unencrypted and advertised over mDNS — lets
 # anything on the network that gets past the authorisation prompt run commands on the TV. This turns
-# it off; the connection goes with it. A reboot is no substitute, and the message no longer offers
-# one: the Sharp's port 5555, opened with 'adb tcpip', answered again 37 seconds after a reboot.
+# it off; the connection goes with it. A reboot is no substitute: the Sharp's port 5555, opened with
+# 'adb tcpip', answered again 37 seconds after a reboot.
 cmd_adb_off() {
     if [ -n "$DRY_RUN" ]; then echo "  would turn off ADB debugging (adb_enabled, adb_wifi_enabled)"; return 0; fi
     sh_ 'settings put global adb_wifi_enabled 0; settings put global adb_enabled 0' >/dev/null 2>&1 || true
@@ -1197,8 +1221,8 @@ EOF
 # Sourcing with TWEAK_LIB=1 loads the functions without dispatching, for test.sh.
 if [ -n "${TWEAK_LIB:-}" ]; then return 0; fi
 
-# Options may sit anywhere, and asking for help never reaches the TV: `dns --help` used to set the
-# Private DNS hostname to "--help".
+# Options may sit anywhere, and asking for help never reaches the TV: taken as an argument,
+# `dns --help` would set the Private DNS hostname to "--help".
 cmd=; args=; DEEP=
 while [ $# -gt 0 ]; do
     case $1 in
