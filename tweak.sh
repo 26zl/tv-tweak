@@ -61,7 +61,7 @@ NL='
 ADB_TIMEOUT=${TWEAK_TIMEOUT:-60}
 case $ADB_TIMEOUT in ''|0*|*[!0-9]*) die "TWEAK_TIMEOUT must be a number of seconds" ;; esac
 if timeout --foreground 1 true 2>/dev/null; then TIMER='timeout --foreground'
-elif command -v timeout >/dev/null 2>&1; then TIMER=timeout
+elif command -v timeout >/dev/null 2>&1; then TIMER='timeout'
 elif command -v gtimeout >/dev/null 2>&1; then TIMER='gtimeout --foreground'
 elif command -v perl >/dev/null 2>&1; then TIMER=perl
 else TIMER=
@@ -1137,6 +1137,8 @@ cmd_home() {
                 || die "could not list the launchers on $DEVICE"
             comp=$(printf '%s\n' "$list" | awk -v p="$1/" 'index($1, p) == 1 {print $1; exit}')
             [ -n "$comp" ] || die "$1 is not installed or has no HOME activity"
+            # The name comes from the TV, so it is checked and quoted like anything else sent back.
+            is_component "$comp" || die "$1 has a HOME activity whose name this tool will not send to the TV's shell: '$comp'"
             if [ -n "$DRY_RUN" ]; then echo "  would set home to $comp"; return 0; fi
             # The launcher it replaces is kept for restore, the first time only.
             if [ ! -s "$STATE/home.txt" ]; then
@@ -1144,7 +1146,7 @@ cmd_home() {
                 is_component "$was" || die "the current launcher '$was' is not a component name this tool can record"
                 echo "$was" > "$STATE/home.txt"
             fi
-            sh_ cmd package set-home-activity "$comp" --user 0 >/dev/null 2>&1 || die "could not set $comp as home"
+            sh_ cmd package set-home-activity "$(q "$comp")" --user 0 >/dev/null 2>&1 || die "could not set $comp as home"
             echo "home = $comp"
             # set-home-activity prints Success either way, so ask where Home goes now.
             now=$(home_resolved) || die "could not read the launcher from $DEVICE"

@@ -671,6 +671,9 @@ t "a launcher that takes Home over with its accessibility service is the working
 rm -f "$T/tv-hm/settings/secure/enabled_accessibility_services"
 run hm restore >/dev/null 2>&1
 t "restore puts the previous launcher back" "com.amazon.tv.launcher/.ui.HomeActivity_vNext" "$(cat "$T/tv-hm/home")"
+tv hq; echo "com.example.launcher/.Home;touch\${IFS}$T/tv-hq/pwned" >> "$T/tv-hq/home_candidates"; echo com.example.launcher >> "$T/tv-hq/installed"
+t "home refuses a component name from the TV that holds shell syntax" "1 no" \
+  "$(rc hq home com.example.launcher) $([ -e "$T/tv-hq/pwned" ] && echo yes || echo no)"
 tv hf; touch "$T/tv-hf/home_follows"; echo com.example.launcher/.Home >> "$T/tv-hf/home_candidates"; echo com.example.launcher >> "$T/tv-hf/installed"
 t "home has nothing to add where Android follows it" "0 no" \
   "$(rc hf home com.example.launcher) $(run hf home com.example.launcher 2>&1 | grep -q 'Home still goes' && echo yes || echo no)"
